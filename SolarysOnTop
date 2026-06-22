@@ -1,0 +1,800 @@
+
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+local state = {
+	PanelOpen = true,
+
+	StaffAimAssist = false,
+	AimHold = true,
+
+
+	AimStrength = 1000, 
+	AimFOV = 400, 
+	AimMaxDistance = 1500,
+
+	WallCheck = true,
+	TeamCheck = true,
+
+	ShowFOV = true,
+	TargetBox = true,
+}
+
+local holdingAim = false
+local currentTarget = nil
+local currentTargetName = "Aucune"
+
+local aimScanTimer = 0
+local AIM_SCAN_RATE = 0.09
+
+local playerList = Players:GetPlayers()
+
+local function refreshPlayerList()
+	playerList = Players:GetPlayers()
+end
+
+Players.PlayerAdded:Connect(refreshPlayerList)
+Players.PlayerRemoving:Connect(refreshPlayerList)
+
+local THEME = {
+	Bg = Color3.fromRGB(0, 0, 0),
+	Panel = Color3.fromRGB(8, 8, 9),
+	Section = Color3.fromRGB(12, 12, 13),
+	Line = Color3.fromRGB(50, 50, 55),
+	Purple = Color3.fromRGB(150, 70, 255),
+	PurpleSoft = Color3.fromRGB(205, 165, 255),
+	Text = Color3.fromRGB(235, 235, 235),
+	Muted = Color3.fromRGB(140, 140, 150),
+	Off = Color3.fromRGB(35, 35, 38),
+}
+
+local oldGui = playerGui:FindFirstChild("SolarysStaffAimPanel")
+if oldGui then
+	oldGui:Destroy()
+end
+
+local function create(className, props)
+	local obj = Instance.new(className)
+
+	for property, value in pairs(props or {}) do
+		obj[property] = value
+	end
+
+	return obj
+end
+
+local function stroke(parent, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.Parent = parent
+	return s
+end
+
+local function tween(obj, props, time)
+	TweenService:Create(
+		obj,
+		TweenInfo.new(time or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		props
+	):Play()
+end
+
+local function getTargetPart(character)
+	if not character then return nil end
+
+	return character:FindFirstChild("Head")
+		or character:FindFirstChild("HumanoidRootPart")
+		or character:FindFirstChild("UpperTorso")
+		or character:FindFirstChild("Torso")
+end
+
+local function isAlive(character)
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	return humanoid and humanoid.Health > 0
+end
+
+local function isEnemy(targetPlayer)
+	if targetPlayer == player then
+		return false
+	end
+
+	if state.TeamCheck and player.Team and targetPlayer.Team and player.Team == targetPlayer.Team then
+		return false
+	end
+
+	return true
+end
+
+local function hasLineOfSight(targetCharacter, targetPart)
+	if not state.WallCheck then
+		return true
+	end
+
+	local myCharacter = player.Character
+	if not myCharacter or not camera then
+		return false
+	end
+
+	local origin = camera.CFrame.Position
+	local direction = targetPart.Position - origin
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {
+		myCharacter,
+		camera,
+	}
+	params.IgnoreWater = true
+
+	local result = workspace:Raycast(origin, direction, params)
+
+	if not result then
+		return true
+	end
+
+	return targetCharacter:IsAncestorOf(result.Instance)
+end
+
+local function getClosestTarget()
+	camera = workspace.CurrentCamera
+	if not camera then return nil end
+
+	local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+
+	local closestPart = nil
+	local closestName = "Aucune"
+	local closestDistance = math.huge
+
+	for _, targetPlayer in ipairs(playerList) do
+		if targetPlayer ~= player and targetPlayer.Character and isAlive(targetPlayer.Character) and isEnemy(targetPlayer) then
+			local targetCharacter = targetPlayer.Character
+			local targetPart = getTargetPart(targetCharacter)
+
+			if targetPart then
+				local worldDistance = (camera.CFrame.Position - targetPart.Position).Magnitude
+
+				if worldDistance <= state.AimMaxDistance and hasLineOfSight(targetCharacter, targetPart) then
+					local screenPos, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+
+					if onScreen then
+						local screenPoint = Vector2.new(screenPos.X, screenPos.Y)
+						local screenDistance = (screenPoint - center).Magnitude
+
+						if screenDistance <= state.AimFOV and screenDistance < closestDistance then
+							closestDistance = screenDistance
+							closestPart = targetPart
+							closestName = targetPlayer.Name
+						end
+					end
+				end
+			end
+		end
+	end
+
+	currentTargetName = closestName
+	return closestPart
+end
+
+local function shouldAim()
+	if not state.StaffAimAssist then
+		return false
+	end
+
+	if state.AimHold then
+		return holdingAim
+	end
+
+	return true
+end
+
+
+
+local gui = create("ScreenGui", {
+	Name = "SolarysStaffAimPanel",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	Parent = playerGui
+})
+
+local main = create("Frame", {
+	Name = "Main",
+	Size = UDim2.new(0, 565, 0, 550),
+	Position = UDim2.new(0.5, -282, 0.5, -275),
+	BackgroundColor3 = THEME.Bg,
+	BorderSizePixel = 0,
+	Parent = gui
+})
+
+stroke(main, THEME.Purple, 1, 0)
+
+create("Frame", {
+	Name = "TopPurpleLine",
+	Size = UDim2.new(1, 0, 0, 2),
+	BackgroundColor3 = THEME.Purple,
+	BorderSizePixel = 0,
+	Parent = main
+})
+
+local closeButton = create("TextButton", {
+	Name = "Close",
+	Size = UDim2.new(0, 22, 0, 22),
+	Position = UDim2.new(1, -25, 0, 5),
+	BackgroundTransparency = 1,
+	Text = "×",
+	TextColor3 = THEME.Muted,
+	Font = Enum.Font.Code,
+	TextSize = 16,
+	AutoButtonColor = false,
+	Parent = main
+})
+
+local logoBox = create("Frame", {
+	Name = "LogoBox",
+	Size = UDim2.new(0, 108, 0, 40),
+	Position = UDim2.new(0, 15, 0, 18),
+	BackgroundColor3 = THEME.Section,
+	BorderSizePixel = 0,
+	Parent = main
+})
+
+stroke(logoBox, THEME.Line, 1, 0)
+
+create("TextLabel", {
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "Solarys",
+	TextColor3 = THEME.Text,
+	Font = Enum.Font.Code,
+	TextSize = 13,
+	Parent = logoBox
+})
+
+local tabBar = create("Frame", {
+	Name = "TabBar",
+	Size = UDim2.new(1, -145, 0, 40),
+	Position = UDim2.new(0, 132, 0, 18),
+	BackgroundColor3 = THEME.Section,
+	BorderSizePixel = 0,
+	Parent = main
+})
+
+stroke(tabBar, THEME.Line, 1, 0)
+
+local tabs = {
+	"Main",
+	"Staff",
+	"Combat",
+	"Visuals",
+	"Players",
+	"Settings",
+}
+
+for i, tabName in ipairs(tabs) do
+	local tabWidth = 67
+	local selected = tabName == "Staff"
+
+	local tab = create("TextLabel", {
+		Size = UDim2.new(0, tabWidth, 1, 0),
+		Position = UDim2.new(0, (i - 1) * tabWidth, 0, 0),
+		BackgroundTransparency = 1,
+		Text = tabName,
+		TextColor3 = selected and THEME.PurpleSoft or THEME.Text,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		Parent = tabBar
+	})
+
+	if selected then
+		create("Frame", {
+			Size = UDim2.new(0, 44, 0, 2),
+			Position = UDim2.new(0.5, -22, 1, -8),
+			BackgroundColor3 = THEME.Purple,
+			BorderSizePixel = 0,
+			Parent = tab
+		})
+	end
+end
+
+local content = create("Frame", {
+	Name = "Content",
+	Size = UDim2.new(1, -30, 1, -94),
+	Position = UDim2.new(0, 15, 0, 74),
+	BackgroundColor3 = THEME.Section,
+	BorderSizePixel = 0,
+	Parent = main
+})
+
+stroke(content, THEME.Line, 1, 0)
+
+local scroll = create("ScrollingFrame", {
+	Name = "Scroll",
+	Size = UDim2.new(1, -16, 1, -28),
+	Position = UDim2.new(0, 8, 0, 14),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	ScrollBarImageColor3 = THEME.Purple,
+	CanvasSize = UDim2.new(0, 0, 0, 670),
+	Parent = content
+})
+
+local targetLabel = create("TextLabel", {
+	Size = UDim2.new(1, -28, 0, 30),
+	Position = UDim2.new(0, 14, 0, 0),
+	BackgroundTransparency = 1,
+	Text = "Cible actuelle : Aucune",
+	TextColor3 = THEME.PurpleSoft,
+	Font = Enum.Font.Code,
+	TextSize = 13,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = scroll
+})
+
+for i = 1, 10 do
+	create("Frame", {
+		Size = UDim2.new(1, -16, 0, 1),
+		Position = UDim2.new(0, 8, 0, 28 + ((i - 1) * 64)),
+		BackgroundColor3 = THEME.Line,
+		BorderSizePixel = 0,
+		Parent = scroll
+	})
+end
+
+local toggleRefreshers = {}
+
+local function makeToggle(y, key, title, desc)
+	local row = create("TextButton", {
+		Size = UDim2.new(1, -16, 0, 64),
+		Position = UDim2.new(0, 8, 0, y),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		Parent = scroll
+	})
+
+	create("TextLabel", {
+		Size = UDim2.new(1, -125, 0, 22),
+		Position = UDim2.new(0, 14, 0, 12),
+		BackgroundTransparency = 1,
+		Text = title,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = row
+	})
+
+	create("TextLabel", {
+		Size = UDim2.new(1, -135, 0, 22),
+		Position = UDim2.new(0, 14, 0, 35),
+		BackgroundTransparency = 1,
+		Text = desc,
+		TextColor3 = THEME.Muted,
+		Font = Enum.Font.Gotham,
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = row
+	})
+
+	local square = create("Frame", {
+		Size = UDim2.new(0, 14, 0, 14),
+		Position = UDim2.new(1, -78, 0.5, -7),
+		BackgroundColor3 = state[key] and THEME.Purple or THEME.Off,
+		BorderSizePixel = 0,
+		Parent = row
+	})
+
+	stroke(square, THEME.Line, 1, 0)
+
+	local valueText = create("TextLabel", {
+		Size = UDim2.new(0, 45, 0, 20),
+		Position = UDim2.new(1, -45, 0.5, -10),
+		BackgroundTransparency = 1,
+		Text = state[key] and "ON" or "OFF",
+		TextColor3 = state[key] and THEME.PurpleSoft or THEME.Muted,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = row
+	})
+
+	local function refresh()
+		tween(square, {
+			BackgroundColor3 = state[key] and THEME.Purple or THEME.Off
+		}, 0.12)
+
+		valueText.Text = state[key] and "ON" or "OFF"
+		valueText.TextColor3 = state[key] and THEME.PurpleSoft or THEME.Muted
+	end
+
+	row.MouseButton1Click:Connect(function()
+		state[key] = not state[key]
+		refresh()
+	end)
+
+	toggleRefreshers[key] = refresh
+	return refresh
+end
+
+local function makeSlider(y, key, title, minValue, maxValue, suffix)
+	local dragging = false
+
+	local holder = create("Frame", {
+		Size = UDim2.new(1, -16, 0, 64),
+		Position = UDim2.new(0, 8, 0, y),
+		BackgroundTransparency = 1,
+		Parent = scroll
+	})
+
+	create("TextLabel", {
+		Size = UDim2.new(1, -120, 0, 22),
+		Position = UDim2.new(0, 14, 0, 10),
+		BackgroundTransparency = 1,
+		Text = title,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = holder
+	})
+
+	local valueLabel = create("TextLabel", {
+		Size = UDim2.new(0, 90, 0, 22),
+		Position = UDim2.new(1, -105, 0, 10),
+		BackgroundTransparency = 1,
+		Text = tostring(state[key]) .. (suffix or ""),
+		TextColor3 = THEME.PurpleSoft,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Parent = holder
+	})
+
+	local track = create("Frame", {
+		Size = UDim2.new(1, -28, 0, 7),
+		Position = UDim2.new(0, 14, 0, 44),
+		BackgroundColor3 = THEME.Off,
+		BorderSizePixel = 0,
+		Parent = holder
+	})
+
+	stroke(track, THEME.Line, 1, 0)
+
+	local fill = create("Frame", {
+		Size = UDim2.new(0, 0, 1, 0),
+		BackgroundColor3 = THEME.Purple,
+		BorderSizePixel = 0,
+		Parent = track
+	})
+
+	local knob = create("Frame", {
+		Size = UDim2.new(0, 5, 0, 14),
+		Position = UDim2.new(0, -2, 0.5, -7),
+		BackgroundColor3 = THEME.PurpleSoft,
+		BorderSizePixel = 0,
+		Parent = track
+	})
+
+	local function updateVisual()
+		local alpha = math.clamp((state[key] - minValue) / (maxValue - minValue), 0, 1)
+
+		fill.Size = UDim2.new(alpha, 0, 1, 0)
+		knob.Position = UDim2.new(alpha, -2, 0.5, -7)
+		valueLabel.Text = tostring(math.floor(state[key] + 0.5)) .. (suffix or "")
+	end
+
+	local function setFromX(x)
+		local startX = track.AbsolutePosition.X
+		local width = track.AbsoluteSize.X
+		local alpha = math.clamp((x - startX) / width, 0, 1)
+
+		state[key] = minValue + ((maxValue - minValue) * alpha)
+		updateVisual()
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			setFromX(input.Position.X)
+		end
+	end)
+
+	knob.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			setFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+
+	updateVisual()
+end
+
+makeToggle(40, "StaffAimAssist", "Staff Aim Assist", "Corrige doucement la caméra vers le joueur proche du viseur.")
+makeToggle(104, "AimHold", "Aim Hold", "Si ON, maintiens clic droit pour activer l'assistance.")
+makeToggle(168, "WallCheck", "Wall Check", "Évite de viser une cible derrière un mur.")
+makeToggle(232, "TeamCheck", "Team Check", "Ignore les joueurs de ta team.")
+makeToggle(296, "ShowFOV", "Show FOV", "Affiche le cercle de zone d'assistance.")
+makeToggle(360, "TargetBox", "Target Box", "Affiche une box autour de la cible actuelle.")
+
+makeSlider(424, "AimStrength", "Aim Strength", 1, 1000, "%")
+makeSlider(488, "AimFOV", "Aim FOV", 60, 500, "")
+makeSlider(552, "AimMaxDistance", "Aim Distance", 100, 1500, "")
+
+
+local aimCircle = create("Frame", {
+	Name = "AimCircle",
+	Size = UDim2.new(0, state.AimFOV * 2, 0, state.AimFOV * 2),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	Visible = false,
+	ZIndex = 70,
+	Parent = gui
+})
+
+local circleCorner = Instance.new("UICorner")
+circleCorner.CornerRadius = UDim.new(1, 0)
+circleCorner.Parent = aimCircle
+
+stroke(aimCircle, THEME.Purple, 2, 0.4)
+
+
+
+local targetBox = create("Frame", {
+	Name = "TargetBox",
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 80,
+	Parent = gui
+})
+
+local function makeBoxLine(name)
+	return create("Frame", {
+		Name = name,
+		BackgroundColor3 = THEME.PurpleSoft,
+		BorderSizePixel = 0,
+		ZIndex = 81,
+		Parent = targetBox
+	})
+end
+
+local boxTop = makeBoxLine("Top")
+local boxBottom = makeBoxLine("Bottom")
+local boxLeft = makeBoxLine("Left")
+local boxRight = makeBoxLine("Right")
+
+local function updateTargetBox()
+	targetBox.Visible = false
+
+	if not state.TargetBox then return end
+	if not state.StaffAimAssist then return end
+	if not currentTarget then return end
+	if not currentTarget.Parent then return end
+	if not camera then return end
+
+	local model = currentTarget:FindFirstAncestorOfClass("Model")
+	if not model then return end
+	if not isAlive(model) then return end
+
+	local success, cframe, size = pcall(function()
+		return model:GetBoundingBox()
+	end)
+
+	if not success then return end
+
+	local half = size / 2
+
+	local corners = {
+		Vector3.new(-half.X, -half.Y, -half.Z),
+		Vector3.new(-half.X, -half.Y, half.Z),
+		Vector3.new(-half.X, half.Y, -half.Z),
+		Vector3.new(-half.X, half.Y, half.Z),
+		Vector3.new(half.X, -half.Y, -half.Z),
+		Vector3.new(half.X, -half.Y, half.Z),
+		Vector3.new(half.X, half.Y, -half.Z),
+		Vector3.new(half.X, half.Y, half.Z),
+	}
+
+	local minX, minY = math.huge, math.huge
+	local maxX, maxY = -math.huge, -math.huge
+	local visible = false
+
+	for _, cornerPoint in ipairs(corners) do
+		local worldPoint = cframe:PointToWorldSpace(cornerPoint)
+		local screenPoint = camera:WorldToViewportPoint(worldPoint)
+
+		if screenPoint.Z > 0 then
+			visible = true
+			minX = math.min(minX, screenPoint.X)
+			minY = math.min(minY, screenPoint.Y)
+			maxX = math.max(maxX, screenPoint.X)
+			maxY = math.max(maxY, screenPoint.Y)
+		end
+	end
+
+	if not visible then return end
+
+	local padding = 5
+	local thickness = 1
+
+	local x = minX - padding
+	local y = minY - padding
+	local width = (maxX - minX) + padding * 2
+	local height = (maxY - minY) + padding * 2
+
+	if width < 15 or height < 25 then return end
+
+	targetBox.Visible = true
+	targetBox.Position = UDim2.fromOffset(x, y)
+	targetBox.Size = UDim2.fromOffset(width, height)
+
+	boxTop.Position = UDim2.fromOffset(0, 0)
+	boxTop.Size = UDim2.new(1, 0, 0, thickness)
+
+	boxBottom.Position = UDim2.new(0, 0, 1, -thickness)
+	boxBottom.Size = UDim2.new(1, 0, 0, thickness)
+
+	boxLeft.Position = UDim2.fromOffset(0, 0)
+	boxLeft.Size = UDim2.new(0, thickness, 1, 0)
+
+	boxRight.Position = UDim2.new(1, -thickness, 0, 0)
+	boxRight.Size = UDim2.new(0, thickness, 1, 0)
+end
+
+
+
+local miniButton = create("TextButton", {
+	Name = "MiniButton",
+	Size = UDim2.new(0, 55, 0, 55),
+	Position = UDim2.new(0, 35, 0.5, -27),
+	BackgroundColor3 = THEME.Section,
+	BorderSizePixel = 0,
+	Text = "SS",
+	TextColor3 = THEME.Text,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 16,
+	Visible = false,
+	AutoButtonColor = false,
+	Parent = gui
+})
+
+stroke(miniButton, THEME.Purple, 1, 0)
+
+local function setPanelOpen(value)
+	state.PanelOpen = value
+	main.Visible = value
+	miniButton.Visible = not value
+end
+
+closeButton.MouseButton1Click:Connect(function()
+	setPanelOpen(false)
+end)
+
+miniButton.MouseButton1Click:Connect(function()
+	setPanelOpen(true)
+end)
+
+
+
+local draggingPanel = false
+local dragStart
+local startPos
+
+main.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		local mouseY = input.Position.Y
+		local topY = main.AbsolutePosition.Y
+
+		if mouseY <= topY + 70 then
+			draggingPanel = true
+			dragStart = input.Position
+			startPos = main.Position
+		end
+	end
+end)
+
+main.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		draggingPanel = false
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if draggingPanel and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local delta = input.Position - dragStart
+
+		main.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
+	end
+end)
+
+
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		setPanelOpen(not state.PanelOpen)
+	end
+
+	if input.KeyCode == Enum.KeyCode.K then
+		state.StaffAimAssist = not state.StaffAimAssist
+
+		if toggleRefreshers.StaffAimAssist then
+			toggleRefreshers.StaffAimAssist()
+		end
+	end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		holdingAim = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		holdingAim = false
+	end
+end)
+
+
+RunService.RenderStepped:Connect(function(dt)
+	camera = workspace.CurrentCamera
+
+	if camera then
+		aimCircle.Visible = state.ShowFOV and state.StaffAimAssist
+		aimCircle.Size = UDim2.new(0, state.AimFOV * 2, 0, state.AimFOV * 2)
+	end
+
+	if shouldAim() and camera then
+		aimScanTimer += dt
+
+		if aimScanTimer >= AIM_SCAN_RATE then
+			aimScanTimer = 0
+			currentTarget = getClosestTarget()
+		end
+
+		if currentTarget and currentTarget.Parent then
+			local camPos = camera.CFrame.Position
+			local wanted = CFrame.lookAt(camPos, currentTarget.Position)
+
+			local alpha = math.clamp(state.AimStrength / 1000, 0.01, 1)
+			camera.CFrame = camera.CFrame:Lerp(wanted, alpha)
+		else
+			currentTarget = nil
+			currentTargetName = "Aucune"
+		end
+	else
+		currentTarget = nil
+		currentTargetName = "Aucune"
+		aimScanTimer = 0
+	end
+
+	targetLabel.Text = "Cible actuelle : " .. currentTargetName
+	updateTargetBox()
+end)
+
